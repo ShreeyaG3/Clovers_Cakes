@@ -1,89 +1,72 @@
-import { useRef, useState } from 'react'
-import { supabase } from '../utils/supabase.ts'
+import { useCallback, useEffect, useState } from "react";
+import { Cake } from "lucide-react";
+import Sidebar from "./components/Sidebar";
+import UploadPage from "./components/UploadPage";
+import DashboardPage from "./components/DashboardPage";
+import { getImports, getDashboard, saveCsvToStorage, uploadCsv } from "./services/api";
 
-function App() {
-    const fileInputRef = useRef(null)
-    const [message, setMessage] = useState('')
+export default function App() {
+  const [page, setPage] = useState("dashboard");
+  const [imports, setImports] = useState([]);
+  const [dashboard, setDashboard] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const [storageStatus, setStorageStatus] = useState(null);
+  const [selectedImport, setSelectedImport] = useState("");
 
-    const handleSubmit = async (event) => {
-       // needs to create a post request to the backend with the uploaded CSV file
-       event.preventDefault()
+  const refreshImports = useCallback(async () => {
+    try {
+      const list = await getImports();
+      setImports(list);
+      if (list.length && !selectedImport) setSelectedImport(String(list[0].id));
+    } catch (e) { setError(e.message); }
+  }, [selectedImport]);
 
-       const file = fileInputRef.current.files[0]
-       // check if a file was selected
-       if (!file) {
-            setMessage('Please choose a CSV file first.')
-            return
-        }
+  const refreshDashboard = useCallback(async (filters = {}) => {
+    setLoading(true);
+    try {
+      const data = await getDashboard({ ...filters, import_id: selectedImport || undefined });
+      setDashboard(data);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [selectedImport]);
 
-        // creates a FormData object to hold uploaded csv file
-        const formData = new FormData()
-        formData.append('file', file)
+  useEffect(() => { refreshImports(); }, []);
+  useEffect(() => { refreshDashboard(); }, [selectedImport]);
 
-        let storageErrorMessage = ''
-        try {
-            setMessage('Saving CSV file to Supabase...')
+  async function handleUpload(file) {
+    setUploading(true); setError("");
+    setStorageStatus({ message: "Saving CSV file to Supabase..." });
+    try {
+      try {
+        await saveCsvToStorage(file);
+        setStorageStatus({ message: "Original CSV file saved to Supabase Storage." });
+      } catch (error) {
+        setStorageStatus({
+          message: `Supabase save failed: ${error?.message || "Unknown storage error."}`,
+          failed: true,
+        });
+      }
+      const result = await uploadCsv(file);
+      if (result.id != null) {
+        await refreshImports();
+        setSelectedImport(String(result.id));
+      }
+      return result;
+    } catch (e) {
+      setError(e.message);
+      return null;
+    } finally { setUploading(false); }
+  }
 
-            const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-            const objectPath = `${crypto.randomUUID()}-${safeFileName}`
-            const { error: storageError } = await supabase.storage
-                .from('csv-uploads')
-                .upload(objectPath, file, {
-                    contentType: file.type || 'text/csv',
-                })
-
-            if (storageError) {
-                storageErrorMessage = storageError.message
-            }
-        } catch (error) {
-            storageErrorMessage = error instanceof Error ? error.message : 'Unknown storage error.'
-        }
-
-        try {
-            setMessage('Processing CSV file...')
-            const response = await fetch('http://127.0.0.1:8000/upload-csv/', {
-                method: 'POST',
-                body: formData,
-            })
-
-            const result = await response.json()
-            if (!response.ok) {
-                throw new Error(result.detail || 'Upload failed.')
-            }
-
-            const storageStatus = storageErrorMessage
-                ? `Supabase save failed: ${storageErrorMessage}. `
-                : 'CSV saved to Supabase. '
-            setMessage(`${storageStatus}Backend processing succeeded. ${JSON.stringify(result.data)}`)
-            console.log('CSV data returned by backend:', result.data)
-        } catch (error) {
-            const backendError = error instanceof Error ? error.message : 'Unknown backend error.'
-            const storageStatus = storageErrorMessage
-                ? `Supabase save failed: ${storageErrorMessage}. `
-                : 'CSV saved to Supabase, but '
-            setMessage(`${storageStatus}backend processing failed: ${backendError}`)
-        }
-    }
-
-    return (
-        <>
-        <div id="file-upload-container" style = {{
-            backgroundColor: 'white',
-            width: '100vw',
-            height: '100vh',
-            margin: 0,
-            padding: 0
-        }}>
-            {/* this is the form for submitting the csv file */}
-            <form onSubmit={handleSubmit}>
-                <input type="file" ref={fileInputRef} accept=".csv" />
-                <button id="upload-button" type="submit">Upload CSV</button>
-            </form>
-            {/* this is the message area for displaying upload status */}
-            <p>{message}</p>
-        </div>
-        </>
-    );
+  return <div className="app-shell">
+    <Sidebar page={page} setPage={setPage} latestImport={imports[0]}/>
+    <main className="main-area">
+      <div className="mobile-brand"><Cake size={18}/> Clovers Cakes <span>BAKERY ANALYTICS</span></div>
+      {page === "import"
+        ? <UploadPage imports={imports} onUpload={handleUpload} onOpenDashboard={()=>setPage("dashboard")} loading={uploading} error={error} storageStatus={storageStatus} onChooseFile={()=>setStorageStatus(null)}/>
+        : <DashboardPage imports={imports} dashboard={dashboard} loading={loading} onRefresh={refreshDashboard} onOpenImport={()=>{setError("");setPage("import");}} onSelectImport={id=>setSelectedImport(String(id))}/>}
+    </main>
+  </div>;
 }
-
-export default App
